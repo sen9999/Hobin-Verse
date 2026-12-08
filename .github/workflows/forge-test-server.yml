@@ -1,0 +1,218 @@
+name: Forge 1.20.1 Test Server
+
+on:
+  workflow_dispatch:
+    inputs:
+      accept_eula:
+        description: "I have read and agree to the Minecraft EULA"
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hobin-verse-forge-test
+  cancel-in-progress: false
+
+jobs:
+  server:
+    name: Start Forge + Playit (2-minute test)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out Hobin Verse
+        uses: actions/checkout@v4
+
+      - name: Require EULA acceptance
+        if: ${{ inputs.accept_eula != true }}
+        run: |
+          echo "::error::You must read https://www.minecraft.net/eula and set accept_eula=true when manually starting this workflow."
+          exit 1
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Restore world and server state
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            server/world
+            server/world_nether
+            server/world_the_end
+            server/server.properties
+            server/ops.json
+            server/whitelist.json
+            server/usercache.json
+          key: ${{ runner.os }}-hobin-forge-1.20.1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ runner.os }}-hobin-forge-1.20.1-
+
+      - name: Install Forge 1.20.1 server
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p server mods
+          FORGE_VERSION="1.20.1-47.4.28"
+          if [[ ! -f server/run.sh ]]; then
+            curl -fL --retry 3 \
+              "https://maven.minecraftforge.net/net/minecraftforge/forge/${FORGE_VERSION}/forge-${FORGE_VERSION}-installer.jar" \
+              -o server/forge-installer.jar
+            (
+              cd server
+              java -jar forge-installer.jar --installServer
+            )
+          fi
+          mkdir -p server/mods
+          find mods -maxdepth 1 -type f -name '*.jar' -print0 | while IFS= read -r -d '' mod; do
+            cp "$mod" server/mods/
+          done
+          chmod +x server/run.sh
+          if [[ ! -f server/eula.txt ]]; then
+            printf 'eula=true\n' > server/eula.txt
+          else
+            sed -i 's/^eula=.*/eula=true/' server/eula.txt
+          fi
+          if [[ ! -f server/server.properties ]]; then
+            cat > server/server.properties <<'PROPS'
+          online-mode=false
+          server-port=25565
+          server-ip=127.0.0.1
+          motd=Hobin Verse Forge 1.20.1 Test Server
+          max-players=10
+          view-distance=6
+          simulation-distance=4
+          enable-rcon=false
+          PROPS
+          fi
+          # Enforce offline mode and the local tunnel target every run.
+          sed -i 's/^online-mode=.*/online-mode=false/' server/server.properties
+          sed -i 's/^server-port=.*/server-port=25565/' server/server.properties
+          if grep -q '^server-ip=' server/server.properties; then
+            sed -i 's/^server-ip=.*/server-ip=127.0.0.1/' server/server.properties
+          else
+            printf '\nserver-ip=127.0.0.1\n' >> server/server.properties
+          fi
+
+      - name: Start Forge server
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd server
+          nohup ./run.sh nogui > ../forge-server.log 2>&1 &
+          echo "$!" > ../forge-server.pid
+          echo "Forge process started. Waiting up to 180 seconds for port 25565..."
+          for i in $(seq 1 180); do
+            if (echo > /dev/tcp/127.0.0.1/25565) >/dev/null 2>&1; then
+              echo "Forge is listening on 127.0.0.1:25565"
+              exit 0
+            fi
+            if ! kill -0 "$(cat ../forge-server.pid)" 2>/dev/null; then
+              echo "::error::Forge stopped during startup. Recent log:"
+              tail -n 120 ../forge-server.log || true
+              exit 1
+            fi
+            sleep 1
+          done
+          echo "::error::Forge did not become ready within 180 seconds."
+          tail -n 120 ../forge-server.log || true
+          exit 1
+
+      - name: Start Playit agent
+        id: playit
+        shell: bash
+        env:
+          PLAYIT_SECRET: ${{ secrets.PLAYIT_SECRET }}
+        run: |
+          set -euo pipefail
+          docker pull ghcr.io/playit-cloud/playit-agent:latest
+          if [[ -n "${PLAYIT_SECRET:-}" ]]; then
+            docker run -d --name playit-agent --network host \
+              -e SECRET_KEY="$PLAYIT_SECRET" \
+              ghcr.io/playit-cloud/playit-agent:latest
+            echo "Playit agent started using the PLAYIT_SECRET repository secret."
+            echo "Check https://playit.gg/account/tunnels for the public Minecraft address."
+          else
+            docker run -d --name playit-agent --network host \
+              ghcr.io/playit-cloud/playit-agent:latest
+            echo "::warning::PLAYIT_SECRET is not configured yet. First-time setup instructions follow."
+            echo "Wait a few seconds for the agent claim URL:"
+            sleep 8
+            docker logs playit-agent 2>&1 | tee playit-agent.log || true
+            echo "Open the Playit claim URL above, claim the agent, create a Minecraft Java tunnel to 127.0.0.1:25565, then save its agent secret in Settings → Secrets and variables → Actions as PLAYIT_SECRET."
+          fi
+
+      - name: Show connection instructions
+        shell: bash
+        run: |
+          echo "============================================================"
+          echo "HOBIN VERSE — FORGE 1.20.1"
+          echo "Server target: 127.0.0.1:25565"
+          echo "Public address: open https://playit.gg/account/tunnels"
+          echo "Offline mode: enabled (online-mode=false)"
+          echo "Test window: 120 seconds from this step"
+          echo "============================================================"
+          if [[ -f playit-agent.log ]]; then
+            cat playit-agent.log
+          fi
+
+      - name: Keep server available for 2 minutes
+        shell: bash
+        run: |
+          for remaining in $(seq 120 -1 1); do
+            echo "Test time remaining: ${remaining}s"
+            sleep 1
+          done
+
+      - name: Stop Forge and Playit
+        if: always()
+        shell: bash
+        run: |
+          if [[ -f forge-server.pid ]]; then
+            PID="$(cat forge-server.pid)"
+            kill -INT "$PID" 2>/dev/null || true
+            for i in $(seq 1 30); do
+              kill -0 "$PID" 2>/dev/null || break
+              sleep 1
+            done
+            kill "$PID" 2>/dev/null || true
+          fi
+          docker stop playit-agent 2>/dev/null || true
+          docker rm playit-agent 2>/dev/null || true
+          echo "Recent Forge server log:"
+          tail -n 100 forge-server.log 2>/dev/null || true
+
+      - name: Save world and player data cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            server/world
+            server/world_nether
+            server/world_the_end
+            server/server.properties
+            server/ops.json
+            server/whitelist.json
+            server/usercache.json
+          key: ${{ runner.os }}-hobin-forge-1.20.1-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Upload server logs and backup
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hobin-verse-forge-test-${{ github.run_id }}
+          path: |
+            forge-server.log
+            playit-agent.log
+            server/world/
+            server/server.properties
+            server/ops.json
+            server/whitelist.json
+            server/usercache.json
+          if-no-files-found: ignore
+          retention-days: 7
