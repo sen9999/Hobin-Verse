@@ -2,12 +2,6 @@ name: Forge 1.20.1 Test Server
 
 on:
   workflow_dispatch:
-    inputs:
-      accept_eula:
-        description: "I have read and agree to the Minecraft EULA"
-        type: boolean
-        required: true
-        default: false
 
 permissions:
   contents: read
@@ -25,12 +19,6 @@ jobs:
     steps:
       - name: Check out Hobin Verse
         uses: actions/checkout@v4
-
-      - name: Require EULA acceptance
-        if: ${{ inputs.accept_eula != true }}
-        run: |
-          echo "::error::You must read https://www.minecraft.net/eula and set accept_eula=true when manually starting this workflow."
-          exit 1
 
       - name: Set up Java 17
         uses: actions/setup-java@v4
