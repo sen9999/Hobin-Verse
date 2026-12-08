@@ -45,10 +45,16 @@ jobs:
             server/world
             server/world_nether
             server/world_the_end
+            server/config
+            server/defaultconfigs
+            server/kubejs
+            server/scripts
             server/server.properties
             server/ops.json
             server/whitelist.json
             server/usercache.json
+            server/banned-ips.json
+            server/banned-players.json
           key: ${{ runner.os }}-hobin-forge-1.20.1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             ${{ runner.os }}-hobin-forge-1.20.1-
@@ -175,6 +181,8 @@ jobs:
         run: |
           if [[ -f forge-server.pid ]]; then
             PID="$(cat forge-server.pid)"
+            # Signal the Java child as well as the Forge launcher so Minecraft can save cleanly.
+            pkill -INT -P "$PID" 2>/dev/null || true
             kill -INT "$PID" 2>/dev/null || true
             for i in $(seq 1 30); do
               kill -0 "$PID" 2>/dev/null || break
@@ -195,10 +203,16 @@ jobs:
             server/world
             server/world_nether
             server/world_the_end
+            server/config
+            server/defaultconfigs
+            server/kubejs
+            server/scripts
             server/server.properties
             server/ops.json
             server/whitelist.json
             server/usercache.json
+            server/banned-ips.json
+            server/banned-players.json
           key: ${{ runner.os }}-hobin-forge-1.20.1-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Upload server logs and backup
