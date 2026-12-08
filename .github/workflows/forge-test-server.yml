@@ -224,9 +224,15 @@ jobs:
             forge-server.log
             playit-agent.log
             server/world/
+            server/config/
+            server/defaultconfigs/
+            server/kubejs/
+            server/scripts/
             server/server.properties
             server/ops.json
             server/whitelist.json
             server/usercache.json
+            server/banned-ips.json
+            server/banned-players.json
           if-no-files-found: ignore
           retention-days: 7
